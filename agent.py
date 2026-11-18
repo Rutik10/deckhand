@@ -6,14 +6,13 @@ The agent is a loop between two steps:
     tools  ->  runs those tools and reports the results back
 
 It keeps looping until the model replies without asking for a tool.
+Shell commands run inside a Docker container (see sandbox.py).
 
     python agent.py "the tests fail, fix them"
-    python agent.py "the tests fail, fix them" --workspace scratch --yes
+    python agent.py "the tests fail, fix them" --workspace scratch --confirm
 """
 
 import argparse
-import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -25,6 +24,8 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from sandbox import Sandbox
+
 MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 40  # graph steps before the run is stopped; one model call plus its tools is two
 COMMAND_TIMEOUT_SECONDS = 60
@@ -32,12 +33,15 @@ MAX_OUTPUT_CHARS = 4000
 
 # Set from the command line in main().
 WORKSPACE = Path("scratch").resolve()
-AUTO_APPROVE = False
+CONFIRM_COMMANDS = False
+SANDBOX: Sandbox | None = None
 
-SYSTEM_PROMPT = """You are a coding agent working in a project folder on Windows.
+SYSTEM_PROMPT = """You are a coding agent working in a project folder.
 
 Use the tools to inspect files, run commands and edit code until the task is done.
-Commands run in cmd.exe, starting in the project folder. Run tests with: python -m pytest
+Commands run in bash on Linux inside a container, starting in the project folder.
+The container has Python and pytest but no internet access, so you cannot install packages.
+Run tests with: python -m pytest
 File paths are relative to the project folder.
 Fix the code, not the tests, unless the task says otherwise.
 Check your work by running the tests again before you finish.
@@ -64,28 +68,19 @@ def shorten(text: str) -> str:
 
 @tool
 def run_command(command: str) -> str:
-    """Run a shell command in the project folder and return its output and exit code."""
-    if not AUTO_APPROVE:
+    """Run a bash command in the project folder and return its output and exit code."""
+    if CONFIRM_COMMANDS:
         answer = input(f"  Run this command? {command!r} [y/n] ")
         if answer.strip().lower() != "y":
             return "The user refused to run this command."
 
-    # Put this Python's folder first on PATH so `python` and `pytest` are the project's own.
-    env = os.environ.copy()
-    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
-    try:
-        result = subprocess.run(
-            command,
-            shell=True,
-            cwd=WORKSPACE,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=COMMAND_TIMEOUT_SECONDS,
+    result = SANDBOX.run(command, COMMAND_TIMEOUT_SECONDS)
+    if result.timed_out:
+        return shorten(
+            f"The command was stopped after {COMMAND_TIMEOUT_SECONDS} seconds without finishing.\n"
+            f"{result.output}"
         )
-    except subprocess.TimeoutExpired:
-        return f"The command was stopped after {COMMAND_TIMEOUT_SECONDS} seconds without finishing."
-    return shorten(f"exit code: {result.returncode}\n{result.stdout}{result.stderr}")
+    return shorten(f"exit code: {result.exit_code}\n{result.output}")
 
 
 @tool
@@ -168,24 +163,32 @@ graph = builder.compile()
 
 
 def main() -> None:
-    global WORKSPACE, AUTO_APPROVE
+    global WORKSPACE, CONFIRM_COMMANDS, SANDBOX
 
     parser = argparse.ArgumentParser(description="A minimal coding agent.")
     parser.add_argument("task", help="what the agent should do")
     parser.add_argument("--workspace", default="scratch", help="folder the agent works in")
-    parser.add_argument("--yes", action="store_true", help="run commands without asking first")
+    parser.add_argument("--confirm", action="store_true", help="ask before running each command")
     args = parser.parse_args()
 
     WORKSPACE = Path(args.workspace).resolve()
-    AUTO_APPROVE = args.yes
+    CONFIRM_COMMANDS = args.confirm
     if not WORKSPACE.is_dir():
         sys.exit(f"Workspace folder not found: {WORKSPACE}")
 
     print(f"Workspace: {WORKSPACE}\nTask: {args.task}")
     try:
-        graph.invoke({"messages": [HumanMessage(args.task)]}, {"recursion_limit": MAX_STEPS})
+        # The with-block removes the container however the run ends: success, error or Ctrl+C.
+        with Sandbox(WORKSPACE) as SANDBOX:
+            print(f"Sandbox: container {SANDBOX.name} started")
+            graph.invoke({"messages": [HumanMessage(args.task)]}, {"recursion_limit": MAX_STEPS})
     except GraphRecursionError:
         sys.exit(f"\nStopped: the agent used all {MAX_STEPS} steps without finishing.")
+    except RuntimeError as error:
+        sys.exit(f"\n{error}")
+    finally:
+        if SANDBOX is not None:
+            print("Sandbox: container removed")
 
 
 if __name__ == "__main__":

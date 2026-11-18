@@ -2,7 +2,7 @@
 
 A coding agent built on LangGraph. You give it a task in plain English and a project folder; it reads the code, runs commands, edits files and checks its own work until the task is done.
 
-This is an early version. It fixes small bugs in a sample project today. The plan is to grow it into an agent that is measured on a public benchmark.
+This is an early version. It fixes small bugs in a sample project today, with every command running in an isolated Docker container. The plan is to grow it into an agent that is measured on a public benchmark.
 
 ## How it works
 
@@ -29,18 +29,25 @@ The agent has three tools:
 | `read_file` | Reads a text file |
 | `write_file` | Creates or overwrites a text file |
 
-## Safety
+## Sandbox
 
-There is no sandbox yet, so commands run on your own machine. Until there is one:
+Every shell command runs inside a Docker container, not on your machine. One container is started per run and removed when the run ends, including after an error or Ctrl+C.
 
-- every command needs your approval (`y/n`) before it runs, unless you pass `--yes`
-- file tools refuse any path outside the project folder they were given
-- commands are stopped after 60 seconds
-- a run is stopped after 40 steps
+| Limit | Setting |
+|---|---|
+| Files | Only the workspace folder is visible, mounted at `/workspace` |
+| Network | None: no internet and no access to your local network |
+| Memory and CPU | 1 GB and 2 CPUs |
+| Processes | At most 256, so a runaway script cannot take over |
+| Time | Each command is stopped after 60 seconds; a run is stopped after 40 steps |
+
+The image is defined in [`sandbox/Dockerfile`](sandbox/Dockerfile) and is built automatically on the first run. Because the container has no network, anything the agent needs must be installed there in advance.
+
+The file tools run outside the container and refuse any path outside the workspace folder.
 
 ## Setup
 
-You need Python 3.11 or later and a Google Gemini API key from [Google AI Studio](https://aistudio.google.com).
+You need Python 3.11 or later, [Docker Desktop](https://www.docker.com/products/docker-desktop) running, and a Google Gemini API key from [Google AI Studio](https://aistudio.google.com).
 
 ```bash
 python -m venv .venv
@@ -62,10 +69,11 @@ python -m pytest scratch      # both tests pass
 
 The agent prints every tool call and result as it goes. A typical run reads the module, reads the tests, rewrites the module and runs the tests to confirm the fix.
 
-To point it at another folder:
+To point it at another folder, or to approve each command before it runs:
 
 ```bash
 python agent.py "your task" --workspace path/to/folder
+python agent.py "your task" --confirm
 ```
 
 The model is set by `MODEL` at the top of `agent.py`.
@@ -73,7 +81,7 @@ The model is set by `MODEL` at the top of `agent.py`.
 ## Roadmap
 
 - [x] Agent loop with file and command tools
-- [ ] Docker sandbox for every run
+- [x] Docker sandbox for every run
 - [ ] Baseline score on Terminal-Bench 2.0
 - [ ] Context management for long tasks
 - [ ] Planner and reviewer sub-agents, tracing
