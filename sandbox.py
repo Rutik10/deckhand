@@ -11,10 +11,10 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-IMAGE = "loopwright-sandbox:latest"
+IMAGE = "deckhand-sandbox:latest"
 DOCKERFILE_DIR = Path(__file__).resolve().parent / "sandbox"
 CONTAINER_WORKDIR = "/workspace"
-LABEL = "loopwright.sandbox=1"
+LABEL = "deckhand.sandbox=1"
 
 
 @dataclass
@@ -58,7 +58,7 @@ class Sandbox:
         self.workspace = workspace.resolve()
         self.memory = memory
         self.cpus = cpus
-        self.name = f"loopwright-{uuid.uuid4().hex[:8]}"
+        self.name = f"deckhand-{uuid.uuid4().hex[:8]}"
         self.started = False
 
     def start(self) -> None:

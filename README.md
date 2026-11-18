@@ -1,4 +1,4 @@
-# loopwright
+# deckhand
 
 A coding agent built on LangGraph. You give it a task in plain English and a project folder; it reads the code, runs commands, edits files and checks its own work until the task is done.
 
