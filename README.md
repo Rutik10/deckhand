@@ -78,11 +78,26 @@ python agent.py "your task" --confirm
 
 The model is set by `MODEL` at the top of `agent.py`.
 
+## Benchmark
+
+deckhand is evaluated on [Terminal-Bench](https://www.tbench.ai), using the 63 tasks that need no GPU. Each task is a real job inside its own Linux container, graded by hidden tests. The tasks are run by [Harbor](https://github.com/laude-institute/harbor), the benchmark's evaluation harness.
+
+The agent does not change for the benchmark. It works through a "box" with `run`, `read_file` and `write_file` methods: locally that is the Docker sandbox, and on the benchmark [`harbor_agent.py`](harbor_agent.py) wraps the task's container as a box.
+
+```bash
+uv tool install harbor --with langgraph --with langchain-google-genai
+PYTHONPATH=. harbor run -d terminal-bench/terminal-bench-cpu-only -l 5 -n 1 \
+    --agent-import-path harbor_agent:DeckhandAgent -o jobs
+```
+
+Each task's log is written to `jobs/<run>/<task>/agent/deckhand.log`. Results will be added here.
+
 ## Roadmap
 
 - [x] Agent loop with file and command tools
 - [x] Docker sandbox for every run
-- [ ] Baseline score on Terminal-Bench 2.0
+- [x] Harbor adapter for Terminal-Bench
+- [ ] Baseline score on Terminal-Bench
 - [ ] Context management for long tasks
 - [ ] Planner and reviewer sub-agents, tracing
 - [ ] Results table and failure analysis

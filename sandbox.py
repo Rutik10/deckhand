@@ -99,6 +99,23 @@ class Sandbox:
             timed_out=result.returncode == 124,
         )
 
+    # The file tools work on the host side of the mounted folder, which is the same
+    # folder the container sees. They refuse any path outside the workspace.
+
+    def _resolve(self, path: str) -> Path:
+        full_path = (self.workspace / path).resolve()
+        if not full_path.is_relative_to(self.workspace):
+            raise ValueError(f"{path} is outside the project folder")
+        return full_path
+
+    def read_file(self, path: str) -> str:
+        return self._resolve(path).read_text(encoding="utf-8")
+
+    def write_file(self, path: str, content: str) -> None:
+        full_path = self._resolve(path)
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+        full_path.write_text(content, encoding="utf-8")
+
     def stop(self) -> None:
         if self.started:
             _docker("stop", "--time", "2", self.name, timeout=60)

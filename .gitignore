@@ -14,3 +14,4 @@ apikey.*
 __pycache__/
 *.egg-info/
 .pytest_cache/
+jobs/
