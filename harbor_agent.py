@@ -11,6 +11,7 @@ local sandbox; the model and the agent loop still run on this machine.
 
 import asyncio
 import base64
+import os
 import shlex
 import threading
 from pathlib import Path
@@ -27,6 +28,12 @@ from sandbox import CommandResult
 MAX_STEPS = 100  # benchmark tasks are longer than the scratch demo
 COMMAND_TIMEOUT_SECONDS = 180
 WRITE_CHUNK_CHARS = 60_000  # keeps each command well under Linux's argument size limit
+
+# Context setting for a run, so runs with and without masking can be compared:
+#   DECKHAND_KEEP_RECENT=all  sends the full history (no masking)
+#   DECKHAND_KEEP_RECENT=5    keeps only the last 5 tool outputs in full (the default)
+_keep = os.environ.get("DECKHAND_KEEP_RECENT", "5")
+KEEP_RECENT_OUTPUTS = None if _keep == "all" else int(_keep)
 
 SYSTEM_PROMPT = f"""You are an autonomous agent solving a task in a Linux terminal.
 There is no human to ask, so make reasonable decisions on your own.
@@ -114,8 +121,10 @@ class DeckhandAgent(BaseAgent):
                 file.write(text + "\n")
 
         box = HarborBox(environment, asyncio.get_running_loop())
-        agent = build_agent(box, SYSTEM_PROMPT, COMMAND_TIMEOUT_SECONDS, log=log)
-        log(f"TASK: {instruction}")
+        agent = build_agent(
+            box, SYSTEM_PROMPT, COMMAND_TIMEOUT_SECONDS, log=log, keep_recent_outputs=KEEP_RECENT_OUTPUTS
+        )
+        log(f"TASK: {instruction}\nCONTEXT: keep recent outputs = {KEEP_RECENT_OUTPUTS or 'all'}")
 
         # Keep the latest state as the run goes, so token counts survive a stopped run.
         latest = {"messages": []}
@@ -143,5 +152,11 @@ class DeckhandAgent(BaseAgent):
             context.n_input_tokens = sum(u.get("input_tokens", 0) for u in usage)
             context.n_output_tokens = sum(u.get("output_tokens", 0) for u in usage)
             context.cost_usd = 0.0  # free tier
-            context.metadata = {"model": MODEL, "model_calls": len(replies), "stop_reason": stop_reason}
+            context.metadata = {
+                "model": MODEL,
+                "keep_recent_outputs": KEEP_RECENT_OUTPUTS or "all",
+                "model_calls": len(replies),
+                "largest_call_input_tokens": max((u.get("input_tokens", 0) for u in usage), default=0),
+                "stop_reason": stop_reason,
+            }
             log(f"\nSTOPPED: {stop_reason} after {len(replies)} model calls")

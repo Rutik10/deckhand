@@ -17,7 +17,9 @@ the task's own container (harbor_agent.py).
 """
 
 import argparse
+import re
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Protocol, TypedDict
@@ -35,6 +37,8 @@ MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 40  # graph steps before the run is stopped; one model call plus its tools is two
 COMMAND_TIMEOUT_SECONDS = 60
 MAX_OUTPUT_CHARS = 4000
+RATE_LIMIT_RETRIES = 10  # free-tier limits reset each minute, so waiting usually works
+OLD_OUTPUT_CHARS = 300  # what is kept of a tool output once it is no longer recent
 
 SYSTEM_PROMPT = """You are a coding agent working in a project folder.
 
@@ -72,6 +76,51 @@ def message_text(message: AnyMessage) -> str:
     )
 
 
+def mask_old_outputs(messages: list[AnyMessage], keep_recent: int) -> list[AnyMessage]:
+    """Shorten all but the most recent tool outputs before the history is sent to the model.
+
+    Every call resends the whole conversation, so old command output is paid for again
+    and again. The model still sees every command it ran; only the output of older ones
+    is cut to its first and last lines. The full history stays in the graph state.
+    """
+    tool_positions = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    old = set(tool_positions[: max(len(tool_positions) - keep_recent, 0)])
+    half = OLD_OUTPUT_CHARS // 2
+    result = []
+    for i, message in enumerate(messages):
+        if i in old and len(message.content) > OLD_OUTPUT_CHARS:
+            cut = len(message.content) - OLD_OUTPUT_CHARS
+            short = (
+                f"{message.content[:half]}\n[... {cut} characters of old output removed;"
+                f" run the command again if you need them ...]\n{message.content[-half:]}"
+            )
+            message = message.model_copy(update={"content": short})
+        result.append(message)
+    return result
+
+
+def invoke_with_retry(model, messages: list[AnyMessage], log: Callable[[str], None]):
+    """Call the model, waiting out errors that pass with time.
+
+    Two kinds are retried: per-minute rate limits (429), where the API says how long to
+    wait, and the API being overloaded (503). A used-up daily quota is not retried.
+    """
+    for attempt in range(1, RATE_LIMIT_RETRIES + 1):
+        try:
+            return model.invoke(messages)
+        except Exception as error:
+            text = str(error)
+            per_minute_limit = "RESOURCE_EXHAUSTED" in text and "PerDay" not in text
+            overloaded = "503" in text or "UNAVAILABLE" in text
+            if not (per_minute_limit or overloaded) or attempt == RATE_LIMIT_RETRIES:
+                raise
+            match = re.search(r"retry in ([\d.]+)s", text)
+            wait = float(match.group(1)) + 2 if match else 30
+            reason = "RATE LIMITED" if per_minute_limit else "API OVERLOADED"
+            log(f"\n{reason}: waiting {wait:.0f} seconds (attempt {attempt})")
+            time.sleep(wait)
+
+
 class State(TypedDict):
     # add_messages appends what each node returns instead of replacing the list.
     messages: Annotated[list[AnyMessage], add_messages]
@@ -83,8 +132,13 @@ def build_agent(
     command_timeout: int = COMMAND_TIMEOUT_SECONDS,
     confirm: bool = False,
     log: Callable[[str], None] = print,
+    keep_recent_outputs: int | None = None,
 ):
-    """Build the agent graph with its tools bound to one box."""
+    """Build the agent graph with its tools bound to one box.
+
+    keep_recent_outputs: if set, only that many recent tool outputs are sent to the
+    model in full (see mask_old_outputs). None sends the whole history unchanged.
+    """
 
     # --- Tools ---------------------------------------------------------------
 
@@ -122,7 +176,10 @@ def build_agent(
 
     def call_model(state: State) -> dict:
         """Ask the model what to do next, given everything that has happened so far."""
-        reply = model.invoke([SystemMessage(system_prompt), *state["messages"]])
+        history = state["messages"]
+        if keep_recent_outputs is not None:
+            history = mask_old_outputs(history, keep_recent_outputs)
+        reply = invoke_with_retry(model, [SystemMessage(system_prompt), *history], log)
         text = message_text(reply).strip()
         if text:
             log(f"\nMODEL: {text}")
